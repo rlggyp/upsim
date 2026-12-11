@@ -9,6 +9,7 @@ use upsim::{Phases, UpsHandler, seed};
 #[derive(Debug, PartialEq)]
 struct Config {
     bind: String,
+    community: String,
     alarm: bool,
     phases: Phases,
 }
@@ -47,6 +48,7 @@ fn parse_config(
 ) -> Result<Config, String> {
     // Env values are validated even when a CLI flag overrides them, so a bad env never hides.
     let mut bind = env_value(&env, "UPSIM_BIND")?.unwrap_or_else(|| "127.0.0.1:1161".to_string());
+    let mut community = env_value(&env, "UPSIM_COMMUNITY")?.unwrap_or_else(|| "public".to_string());
     let mut alarm = match env_value(&env, "UPSIM_ALARM")? {
         Some(v) => bool_arg("UPSIM_ALARM", &v)?,
         None => false,
@@ -63,6 +65,12 @@ fn parse_config(
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--bind" => bind = args.next().ok_or("--bind needs <addr:port>")?,
+            "--community" => {
+                community = args
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or("--community needs a non-empty value")?
+            }
             "--alarm" => alarm = true,
             "--input-phases" => input = phase_arg("--input-phases", args.next().as_deref())?,
             "--output-phases" => output = phase_arg("--output-phases", args.next().as_deref())?,
@@ -71,6 +79,7 @@ fn parse_config(
     }
     Ok(Config {
         bind,
+        community,
         alarm,
         phases: Phases::new(input, output, output)?,
     })
@@ -83,7 +92,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Built-in snmpEngine handler would swallow GETNEXT past the UPS subtree, so disable it.
     let agent = Agent::builder()
         .bind(config.bind)
-        .community("public")
+        .community(config.community)
         .handler(
             oid!(1, 3, 6, 1, 2, 1),
             Arc::new(UpsHandler {
@@ -133,6 +142,7 @@ mod tests {
             c,
             Config {
                 bind: "127.0.0.1:1161".into(),
+                community: "public".into(),
                 alarm: false,
                 phases: Phases::new(3, 1, 1).unwrap()
             }
@@ -145,6 +155,7 @@ mod tests {
             &[],
             &[
                 ("UPSIM_BIND", "0.0.0.0:9"),
+                ("UPSIM_COMMUNITY", "abc"),
                 ("UPSIM_ALARM", "TRUE"),
                 ("UPSIM_INPUT_PHASES", "1"),
                 ("UPSIM_OUTPUT_PHASES", "1"),
@@ -155,6 +166,7 @@ mod tests {
             c,
             Config {
                 bind: "0.0.0.0:9".into(),
+                community: "abc".into(),
                 alarm: true,
                 phases: Phases::new(1, 1, 1).unwrap()
             }
@@ -204,6 +216,18 @@ mod tests {
         // env output 3 with CLI input 1 gives 1-3-3
         let err = parse(&["--input-phases", "1"], &[("UPSIM_OUTPUT_PHASES", "3")]).unwrap_err();
         assert!(err.contains("unsupported phases 1-3-3"), "{err}");
+    }
+
+    #[test]
+    fn community_cli_beats_env_and_empty_is_rejected() {
+        let c = parse(&["--community", "x"], &[("UPSIM_COMMUNITY", "abc")]).unwrap();
+        assert_eq!(c.community, "x");
+        assert!(
+            parse(&[], &[("UPSIM_COMMUNITY", "")])
+                .unwrap_err()
+                .contains("UPSIM_COMMUNITY")
+        );
+        assert!(parse(&["--community", ""], &[]).is_err());
     }
 
     #[test]

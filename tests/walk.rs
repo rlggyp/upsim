@@ -248,3 +248,19 @@ async fn get_is_exact_and_rejects_unserved_oids() {
         assert_eq!(r.varbinds[0].value, Value::NoSuchObject, "{missing:?}");
     }
 }
+
+#[tokio::test]
+async fn wrong_community_gets_no_answer() {
+    let (_agent, addr) = spawn(false, default_phases()).await;
+    let client = Client::builder(addr, Auth::v2c("wrong"))
+        .request_timeout(Duration::from_millis(300))
+        .connect()
+        .await
+        .unwrap();
+    assert!(
+        client
+            .get(&oid!(1, 3, 6, 1, 2, 1, 33, 1, 2, 4, 0))
+            .await
+            .is_err()
+    );
+}
