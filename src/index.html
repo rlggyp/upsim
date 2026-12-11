@@ -60,8 +60,8 @@ function buildForm() {
   options("battery", "battery", BATTERY);
   document.getElementById("ranges").innerHTML = RANGES.map(([key, label, unit, div]) => `
     <div class="row"><span>${label} (${unit})</span>
-    <input type="number" step="${div === 10 ? 0.1 : 1}" data-key="${key}" data-min aria-label="${label} minimum">
-    <input type="number" step="${div === 10 ? 0.1 : 1}" data-key="${key}" data-max aria-label="${label} maximum">
+    <input type="number" step="${div === 10 ? 0.1 : 1}" data-key="${key}" data-min required aria-label="${label} minimum">
+    <input type="number" step="${div === 10 ? 0.1 : 1}" data-key="${key}" data-max required aria-label="${label} maximum">
     <span class="now" data-now="${key}"></span></div>`).join("");
   document.getElementById("alarms").innerHTML = ALARMS.map(a =>
     `<label class="opt"><input type="checkbox" name="alarm" value="${a}">${a}</label>`).join("");
@@ -114,6 +114,11 @@ function collect() {
 async function save() {
   const msg = document.getElementById("msg");
   if (applied === null) return; // no settings from the agent yet
+  if (document.querySelector("#ranges input:invalid")) {
+    msg.className = "err";
+    msg.textContent = "Not applied: fill in every range with a valid number";
+    return;
+  }
   saving = true;
   try {
     const res = await fetch("/api/state", {

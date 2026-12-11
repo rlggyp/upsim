@@ -1,4 +1,3 @@
-use async_snmp::agent::Agent;
 use async_snmp::{Auth, Client, Value, oid};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -6,7 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use upsim::web::{WebState, router};
-use upsim::{Settings, Shared, UpsHandler};
+use upsim::{Settings, Shared, start_agent};
 
 /// Minimal HTTP/1.1 client, so the test needs no extra crate.
 async fn http(addr: std::net::SocketAddr, method: &str, path: &str, body: &str) -> (u16, String) {
@@ -31,19 +30,7 @@ async fn start() -> (
     let started = Instant::now();
     let shared = Arc::new(RwLock::new(Shared::with(Settings::default()).unwrap()));
     let (tx, rx) = watch::channel("public".to_string());
-    let agent = Agent::builder()
-        .bind("127.0.0.1:0")
-        .community("public")
-        .handler(
-            oid!(1, 3, 6, 1, 2, 1),
-            Arc::new(UpsHandler {
-                shared: shared.clone(),
-                started,
-            }),
-        )
-        .without_builtin_handlers()
-        .allow_all_access()
-        .spawn()
+    let agent = start_agent("127.0.0.1:0", "public", shared.clone(), started)
         .await
         .unwrap();
     let snmp = agent.bound_addresses()[0].local_addr;
@@ -62,29 +49,10 @@ async fn start() -> (
 #[tokio::test]
 async fn put_changes_the_snmp_answer() {
     let (web, snmp, _) = start().await;
-    let (code, _) = http(
-        web,
-        "PUT",
-        "/api/state",
-        &serde_json::json!({
-            "phases": {"input": 3, "output": 1, "bypass": 1},
-            "input_voltage": {"min": 230, "max": 230},
-            "input_frequency": {"min": 500, "max": 500},
-            "output_voltage": {"min": 230, "max": 230},
-            "output_frequency": {"min": 500, "max": 500},
-            "output_load": {"min": 60, "max": 60},
-            "output_source": 4,
-            "bypass_voltage": {"min": 230, "max": 230},
-            "bypass_frequency": {"min": 500, "max": 500},
-            "battery_status": 2,
-            "battery_charge": {"min": 100, "max": 100},
-            "battery_runtime": {"min": 60, "max": 60},
-            "alarms": [],
-            "community": "public"
-        })
-        .to_string(),
-    )
-    .await;
+    let mut s = serde_json::to_value(Settings::default()).unwrap();
+    s["output_source"] = 4.into();
+    s["output_load"] = serde_json::json!({"min": 60, "max": 60});
+    let (code, _) = http(web, "PUT", "/api/state", &s.to_string()).await;
     assert_eq!(code, 200);
     let client = Client::builder(snmp, Auth::v2c("public"))
         .connect()
@@ -106,13 +74,36 @@ async fn put_changes_the_snmp_answer() {
 async fn invalid_put_is_rejected_and_changes_nothing() {
     let (web, _, _) = start().await;
     let (_, before) = http(web, "GET", "/api/state", "").await;
-    let bad_range = r#"{"output_load":{"min":90,"max":10}}"#;
-    let (code, msg) = http(web, "PUT", "/api/state", bad_range).await;
-    assert!(code >= 400, "range: {code}");
-    assert!(!msg.is_empty());
+    let default = serde_json::to_value(Settings::default()).unwrap();
+    // One invalid field per case, each on top of the valid defaults.
+    let cases = [
+        (
+            "phases",
+            serde_json::json!({"input": 1, "output": 3, "bypass": 3}),
+        ),
+        ("output_load", serde_json::json!({"min": 90, "max": 10})),
+        (
+            "input_voltage",
+            serde_json::json!({"min": 230, "max": 1001}),
+        ),
+        ("battery_runtime", serde_json::json!({"min": 0, "max": 60})),
+        ("output_source", 8.into()),
+        ("battery_status", 0.into()),
+        ("alarms", serde_json::json!(["upsAlarmNope"])),
+        ("community", "".into()),
+    ];
+    for (field, value) in cases {
+        let mut s = default.clone();
+        s[field] = value;
+        let (code, msg) = http(web, "PUT", "/api/state", &s.to_string()).await;
+        assert_eq!(code, 400, "{field}");
+        assert!(!msg.is_empty(), "{field}: no reason given");
+    }
     // unknown field: deny_unknown_fields rejects it
-    let (code, _) = http(web, "PUT", "/api/state", r#"{"alarm":true}"#).await;
-    assert!(code >= 400, "unknown field: {code}");
+    let mut s = default.clone();
+    s["alarm"] = true.into();
+    let (code, _) = http(web, "PUT", "/api/state", &s.to_string()).await;
+    assert_eq!(code, 422);
     let (_, after) = http(web, "GET", "/api/state", "").await;
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&before).unwrap()["settings"],

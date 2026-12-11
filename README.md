@@ -87,7 +87,7 @@ The values below are the defaults. Those marked as simulated change with the ran
 | `1.3.6.1.2.1.33.1.2.3.0` | upsEstimatedMinutesRemaining | 60, simulated (battery runtime range) | minutes |
 | `1.3.6.1.2.1.33.1.2.4.0` | upsEstimatedChargeRemaining | 100, simulated (battery charge range) | percent |
 
-**Input (4 scalars plus 2 columns per line)**
+**Input (2 scalars plus 2 columns per line)**
 
 | OID | Name | Value | Unit |
 | :--- | :--- | :--- | :--- |
@@ -105,10 +105,10 @@ The values below are the defaults. Those marked as simulated change with the ran
 | `1.3.6.1.2.1.33.1.4.3.0` | upsOutputNumLines | number of output phases | count |
 | `1.3.6.1.2.1.33.1.4.4.1.2.N` | upsOutputVoltage | 230, simulated | RMS volts |
 | `1.3.6.1.2.1.33.1.4.4.1.3.N` | upsOutputCurrent | from power and voltage | 0.1 A |
-| `1.3.6.1.2.1.33.1.4.4.1.4.N` | upsOutputPower | from load: 2700 W × load ÷ output phases | watts |
+| `1.3.6.1.2.1.33.1.4.4.1.4.N` | upsOutputPower | from load: 2700 W * load / output phases | watts |
 | `1.3.6.1.2.1.33.1.4.4.1.5.N` | upsOutputPercentLoad | 38, simulated | percent |
 
-Power and current follow from load, so they always agree. Current is `power ÷ (voltage × 0.9)`, in 0.1 A. At the default of 38% on one line, that is 1026 W and 50 (5.0 A).
+Power and current follow from load, so they always agree. Current is `power / (voltage * 0.9)`, in 0.1 A. At the default of 38% on one line, that is 1026 W and 50 (5.0 A).
 
 **Bypass (3)**
 
@@ -137,7 +137,7 @@ Alarms are chosen in the UI from the 24 well-known alarms in the MIB. `ID` count
 | `1.3.6.1.2.1.33.1.7.3.0` | upsTestResultsSummary | 6 (noTestsInitiated) | enum |
 | `1.3.6.1.2.1.33.1.7.4.0` | upsTestResultsDetail | "" | string |
 | `1.3.6.1.2.1.33.1.7.5.0` | upsTestStartTime | 0 | TimeTicks |
-| `1.3.6.1.2.1.33.1.7.6.0` | upsTestElapsedTime | 0 | TimeTicks |
+| `1.3.6.1.2.1.33.1.7.6.0` | upsTestElapsedTime | 0 | INTEGER (TimeInterval) |
 
 **Control (5)**
 
@@ -176,7 +176,7 @@ Each measured value has a minimum and a maximum in the UI. The agent picks a val
 | Battery charge | % | 0 to 100 |
 | Battery runtime | minutes | 1 to 1440 |
 
-Frequencies are sent as raw integers. For example, `500` means 50.0 Hz (scale `0.1`). Exporters must divide by the scale. The API uses the raw values, while the UI shows Hz.
+Frequencies are sent as raw integers. For example, `500` means 50.0 Hz (scale `0.1`). Exporters must multiply by the scale. The API uses the raw values, while the UI shows Hz.
 
 ### Enums
 

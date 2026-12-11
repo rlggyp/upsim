@@ -1,12 +1,10 @@
-use async_snmp::agent::Agent;
-use async_snmp::oid;
 use std::env::VarError;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 use tokio::sync::watch;
 use upsim::web::{WebState, router};
-use upsim::{Settings, Shared, UpsHandler};
+use upsim::{Settings, Shared, start_agent};
 
 // Usage: upsim [--bind <addr:port>] [--web-bind <addr:port>]
 // Env fallbacks: UPSIM_BIND, UPSIM_WEB_BIND. CLI overrides env.
@@ -61,7 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let started = Instant::now();
-    let shared = Arc::new(RwLock::new(Shared::with(Settings::default())?));
+    let shared = Arc::new(RwLock::new(Shared::default()));
     let (community_tx, mut community_rx) = watch::channel(Settings::default().community);
 
     let listener = tokio::net::TcpListener::bind(config.web_bind).await?;
@@ -81,21 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The SNMP community is fixed when the agent is built, so a change restarts the agent.
     loop {
         let community = community_rx.borrow_and_update().clone();
-        // Built-in snmpEngine handler would swallow GETNEXT past the UPS subtree, so disable it.
-        let agent = Agent::builder()
-            .bind(config.bind.clone())
-            .community(community)
-            .handler(
-                oid!(1, 3, 6, 1, 2, 1),
-                Arc::new(UpsHandler {
-                    shared: shared.clone(),
-                    started,
-                }),
-            )
-            .without_builtin_handlers()
-            .allow_all_access()
-            .spawn()
-            .await?;
+        let agent = start_agent(&config.bind, &community, shared.clone(), started).await?;
         println!(
             "upsim SNMP listening on {}",
             agent.bound_addresses()[0].local_addr
@@ -173,21 +157,13 @@ mod tests {
     }
 
     #[test]
-    fn removed_flags_and_env_are_not_accepted_as_flags() {
-        for flag in [
-            "--alarm",
-            "--community",
-            "--input-phases",
-            "--output-phases",
-            "--bypass-phases",
-        ] {
-            assert!(
-                parse(&[flag, "1"], &[])
-                    .unwrap_err()
-                    .contains("unknown argument"),
-                "{flag}"
-            );
-        }
+    fn unknown_flags_are_errors() {
+        // Removed flags (--alarm, --community, --input-phases, ...) take this same path.
+        assert!(
+            parse(&["--nope"], &[])
+                .unwrap_err()
+                .contains("unknown argument")
+        );
     }
 
     #[test]

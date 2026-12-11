@@ -3,10 +3,11 @@
 
 pub mod web;
 
+use async_snmp::agent::{Agent, RunningAgent};
 use async_snmp::handler::{
     BoxFuture, GetNextResult, GetResult, HandlerResult, MibHandler, OidTable, RequestContext,
 };
-use async_snmp::{Oid, Value, VarBind};
+use async_snmp::{Oid, Value, VarBind, oid};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
@@ -216,30 +217,16 @@ pub fn uptime_cs(started: Instant) -> u32 {
     (started.elapsed().as_millis() / 10) as u32
 }
 
-/// One served object. `scale` and `unit` are metadata for exporters; the served value is raw.
+/// One served object. The value is raw, as in the MIB (frequencies are tenths of Hz).
 pub struct OidEntry {
     pub name: &'static str,
-    pub unit: &'static str,
-    pub scale: f64,
     pub value: Value,
 }
 
-fn e(
-    oid: &str,
-    name: &'static str,
-    unit: &'static str,
-    scale: f64,
-    value: Value,
-) -> (Oid, OidEntry) {
-    let oid = Oid::parse(oid).expect("valid OID literal");
+fn e(oid: &str, name: &'static str, value: Value) -> (Oid, OidEntry) {
     (
-        oid,
-        OidEntry {
-            name,
-            unit,
-            scale,
-            value,
-        },
+        Oid::parse(oid).expect("valid OID literal"),
+        OidEntry { name, value },
     )
 }
 
@@ -269,56 +256,30 @@ pub fn rows(shared: &Shared, uptime: u32, tick: u64) -> Vec<(Oid, OidEntry)> {
         e(
             "1.3.6.1.2.1.1.1.0",
             "sysDescr",
-            "",
-            1.0,
             s("upsim RFC 1628 mock UPS"),
         ),
         e(
             "1.3.6.1.2.1.1.2.0",
             "sysObjectID",
-            "",
-            1.0,
             Value::ObjectIdentifier(Oid::parse("0.0").unwrap()),
         ),
-        e(
-            "1.3.6.1.2.1.1.3.0",
-            "sysUpTime",
-            "",
-            1.0,
-            Value::TimeTicks(uptime),
-        ),
+        e("1.3.6.1.2.1.1.3.0", "sysUpTime", Value::TimeTicks(uptime)),
         // Ident
-        e(&u("1.1.0"), "upsIdentManufacturer", "", 1.0, s("UPSIM")),
-        e(&u("1.2.0"), "upsIdentModel", "", 1.0, s("Mock UPS 3000")),
-        e(
-            &u("1.3.0"),
-            "upsIdentUPSSoftwareVersion",
-            "",
-            1.0,
-            s("1.0.0"),
-        ),
-        e(
-            &u("1.4.0"),
-            "upsIdentAgentSoftwareVersion",
-            "",
-            1.0,
-            s("0.1.0"),
-        ),
-        e(&u("1.5.0"), "upsIdentName", "", 1.0, s("mock-ups")),
-        e(&u("1.6.0"), "upsIdentAttachedDevices", "", 1.0, s("none")),
+        e(&u("1.1.0"), "upsIdentManufacturer", s("UPSIM")),
+        e(&u("1.2.0"), "upsIdentModel", s("Mock UPS 3000")),
+        e(&u("1.3.0"), "upsIdentUPSSoftwareVersion", s("1.0.0")),
+        e(&u("1.4.0"), "upsIdentAgentSoftwareVersion", s("0.1.0")),
+        e(&u("1.5.0"), "upsIdentName", s("mock-ups")),
+        e(&u("1.6.0"), "upsIdentAttachedDevices", s("none")),
         // Battery
         e(
             &u("2.1.0"),
             "upsBatteryStatus",
-            "",
-            1.0,
             Value::Integer(st.battery_status),
         ),
         e(
             &u("2.2.0"),
             "upsSecondsOnBattery",
-            "seconds",
-            1.0,
             Value::Integer(match rt.battery_since_cs {
                 Some(t) => (uptime.saturating_sub(t) / 100) as i32,
                 None => 0,
@@ -327,203 +288,93 @@ pub fn rows(shared: &Shared, uptime: u32, tick: u64) -> Vec<(Oid, OidEntry)> {
         e(
             &u("2.3.0"),
             "upsEstimatedMinutesRemaining",
-            "minutes",
-            1.0,
             Value::Integer(pick(st.battery_runtime, "bat-min")),
         ),
         e(
             &u("2.4.0"),
             "upsEstimatedChargeRemaining",
-            "percent",
-            1.0,
             Value::Integer(pick(st.battery_charge, "bat-charge")),
         ),
         // Input
-        e(
-            &u("3.1.0"),
-            "upsInputLineBads",
-            "",
-            1.0,
-            Value::Counter32(0),
-        ),
+        e(&u("3.1.0"), "upsInputLineBads", Value::Counter32(0)),
         e(
             &u("3.2.0"),
             "upsInputNumLines",
-            "",
-            1.0,
             Value::Integer(p.input as i32),
         ),
         // Output
         e(
             &u("4.1.0"),
             "upsOutputSource",
-            "",
-            1.0,
             Value::Integer(st.output_source),
         ),
         e(
             &u("4.2.0"),
             "upsOutputFrequency",
-            "0.1 Hertz",
-            0.1,
             Value::Integer(pick(st.output_frequency, "out-freq")),
         ),
         e(
             &u("4.3.0"),
             "upsOutputNumLines",
-            "",
-            1.0,
             Value::Integer(p.output as i32),
         ),
         // Bypass
         e(
             &u("5.1.0"),
             "upsBypassFrequency",
-            "0.1 Hertz",
-            0.1,
             Value::Integer(pick(st.bypass_frequency, "byp-freq")),
         ),
         e(
             &u("5.2.0"),
             "upsBypassNumLines",
-            "",
-            1.0,
             Value::Integer(p.bypass as i32),
         ),
         // Alarm
         e(
             &u("6.1.0"),
             "upsAlarmsPresent",
-            "",
-            1.0,
             Value::Gauge32(rt.alarm_rows.len() as u32),
         ),
         // Test
         e(
             &u("7.1.0"),
             "upsTestId",
-            "",
-            1.0,
             Value::ObjectIdentifier(Oid::parse("1.3.6.1.2.1.33.1.7.7.1").unwrap()),
         ),
-        e(&u("7.2.0"), "upsTestSpinLock", "", 1.0, Value::Integer(1)),
-        e(
-            &u("7.3.0"),
-            "upsTestResultsSummary",
-            "",
-            1.0,
-            Value::Integer(6),
-        ),
-        e(&u("7.4.0"), "upsTestResultsDetail", "", 1.0, s("")),
-        e(
-            &u("7.5.0"),
-            "upsTestStartTime",
-            "0.01 s",
-            1.0,
-            Value::TimeTicks(0),
-        ),
-        e(
-            &u("7.6.0"),
-            "upsTestElapsedTime",
-            "0.01 s",
-            1.0,
-            Value::Integer(0),
-        ),
+        e(&u("7.2.0"), "upsTestSpinLock", Value::Integer(1)),
+        e(&u("7.3.0"), "upsTestResultsSummary", Value::Integer(6)),
+        e(&u("7.4.0"), "upsTestResultsDetail", s("")),
+        e(&u("7.5.0"), "upsTestStartTime", Value::TimeTicks(0)),
+        e(&u("7.6.0"), "upsTestElapsedTime", Value::Integer(0)),
         // Control
-        e(&u("8.1.0"), "upsShutdownType", "", 1.0, Value::Integer(1)),
-        e(
-            &u("8.2.0"),
-            "upsShutdownAfterDelay",
-            "seconds",
-            1.0,
-            Value::Integer(-1),
-        ),
-        e(
-            &u("8.3.0"),
-            "upsStartupAfterDelay",
-            "seconds",
-            1.0,
-            Value::Integer(-1),
-        ),
-        e(
-            &u("8.4.0"),
-            "upsRebootWithDuration",
-            "seconds",
-            1.0,
-            Value::Integer(-1),
-        ),
-        e(&u("8.5.0"), "upsAutoRestart", "", 1.0, Value::Integer(1)),
+        e(&u("8.1.0"), "upsShutdownType", Value::Integer(1)),
+        e(&u("8.2.0"), "upsShutdownAfterDelay", Value::Integer(-1)),
+        e(&u("8.3.0"), "upsStartupAfterDelay", Value::Integer(-1)),
+        e(&u("8.4.0"), "upsRebootWithDuration", Value::Integer(-1)),
+        e(&u("8.5.0"), "upsAutoRestart", Value::Integer(1)),
         // Config (static, per MIB scalars)
-        e(
-            &u("9.1.0"),
-            "upsConfigInputVoltage",
-            "RMS Volts",
-            1.0,
-            Value::Integer(230),
-        ),
-        e(
-            &u("9.2.0"),
-            "upsConfigInputFreq",
-            "0.1 Hertz",
-            0.1,
-            Value::Integer(500),
-        ),
-        e(
-            &u("9.3.0"),
-            "upsConfigOutputVoltage",
-            "RMS Volts",
-            1.0,
-            Value::Integer(230),
-        ),
-        e(
-            &u("9.4.0"),
-            "upsConfigOutputFreq",
-            "0.1 Hertz",
-            0.1,
-            Value::Integer(500),
-        ),
-        e(
-            &u("9.5.0"),
-            "upsConfigOutputVA",
-            "Volt-Amps",
-            1.0,
-            Value::Integer(3000),
-        ),
+        e(&u("9.1.0"), "upsConfigInputVoltage", Value::Integer(230)),
+        e(&u("9.2.0"), "upsConfigInputFreq", Value::Integer(500)),
+        e(&u("9.3.0"), "upsConfigOutputVoltage", Value::Integer(230)),
+        e(&u("9.4.0"), "upsConfigOutputFreq", Value::Integer(500)),
+        e(&u("9.5.0"), "upsConfigOutputVA", Value::Integer(3000)),
         e(
             &u("9.6.0"),
             "upsConfigOutputPower",
-            "Watts",
-            1.0,
             Value::Integer(CAPACITY_W),
         ),
-        e(
-            &u("9.7.0"),
-            "upsConfigLowBattTime",
-            "minutes",
-            1.0,
-            Value::Integer(5),
-        ),
-        e(
-            &u("9.8.0"),
-            "upsConfigAudibleStatus",
-            "",
-            1.0,
-            Value::Integer(2),
-        ),
+        e(&u("9.7.0"), "upsConfigLowBattTime", Value::Integer(5)),
+        e(&u("9.8.0"), "upsConfigAudibleStatus", Value::Integer(2)),
     ];
     for i in 1..=p.input {
         out.push(e(
             &u(&format!("3.3.1.2.{i}")),
             "upsInputFrequency",
-            "0.1 Hertz",
-            0.1,
             Value::Integer(pick(st.input_frequency, &format!("in-freq-{i}"))),
         ));
         out.push(e(
             &u(&format!("3.3.1.3.{i}")),
             "upsInputVoltage",
-            "RMS Volts",
-            1.0,
             Value::Integer(pick(st.input_voltage, &format!("in-volt-{i}"))),
         ));
     }
@@ -540,29 +391,21 @@ pub fn rows(shared: &Shared, uptime: u32, tick: u64) -> Vec<(Oid, OidEntry)> {
         out.push(e(
             &u(&format!("4.4.1.2.{i}")),
             "upsOutputVoltage",
-            "RMS Volts",
-            1.0,
             Value::Integer(volt),
         ));
         out.push(e(
             &u(&format!("4.4.1.3.{i}")),
             "upsOutputCurrent",
-            "0.1 RMS Amp",
-            0.1,
             Value::Integer(current),
         ));
         out.push(e(
             &u(&format!("4.4.1.4.{i}")),
             "upsOutputPower",
-            "Watts",
-            1.0,
             Value::Integer(power),
         ));
         out.push(e(
             &u(&format!("4.4.1.5.{i}")),
             "upsOutputPercentLoad",
-            "percent",
-            1.0,
             Value::Integer(load),
         ));
     }
@@ -570,8 +413,6 @@ pub fn rows(shared: &Shared, uptime: u32, tick: u64) -> Vec<(Oid, OidEntry)> {
         out.push(e(
             &u(&format!("5.3.1.2.{i}")),
             "upsBypassVoltage",
-            "RMS Volts",
-            1.0,
             Value::Integer(pick(st.bypass_voltage, &format!("byp-volt-{i}"))),
         ));
     }
@@ -584,24 +425,15 @@ pub fn rows(shared: &Shared, uptime: u32, tick: u64) -> Vec<(Oid, OidEntry)> {
         out.push(e(
             &u(&format!("6.2.1.2.{id}")),
             "upsAlarmDescr",
-            "",
-            1.0,
             Value::ObjectIdentifier(Oid::parse(&format!("{UPS}.6.3.{suffix}")).unwrap()),
         ));
         out.push(e(
             &u(&format!("6.2.1.3.{id}")),
             "upsAlarmTime",
-            "0.01 s",
-            1.0,
             Value::TimeTicks(*time),
         ));
     }
     out
-}
-
-/// Builds the lookup table for a handler from the current state.
-pub fn seed(shared: &Shared, uptime: u32, tick: u64) -> OidTable<OidEntry> {
-    rows(shared, uptime, tick).into_iter().collect()
 }
 
 /// Serves `OidTable` entries from shared state: exact match for GET, next entry for GETNEXT/GETBULK.
@@ -613,7 +445,10 @@ pub struct UpsHandler {
 impl UpsHandler {
     fn table(&self) -> OidTable<OidEntry> {
         let tick = self.started.elapsed().as_secs() / 5;
-        seed(&self.shared.read().unwrap(), uptime_cs(self.started), tick)
+        let shared = self.shared.read().unwrap();
+        rows(&shared, uptime_cs(self.started), tick)
+            .into_iter()
+            .collect()
     }
 }
 
@@ -646,6 +481,27 @@ impl MibHandler for UpsHandler {
             })
         })
     }
+}
+
+/// Starts the SNMP agent that serves `shared`. Used by `main` and by the tests.
+pub async fn start_agent(
+    bind: &str,
+    community: &str,
+    shared: Arc<RwLock<Shared>>,
+    started: Instant,
+) -> async_snmp::Result<RunningAgent> {
+    // Built-in snmpEngine handler would swallow GETNEXT past the UPS subtree, so disable it.
+    Agent::builder()
+        .bind(bind)
+        .community(community)
+        .handler(
+            oid!(1, 3, 6, 1, 2, 1),
+            Arc::new(UpsHandler { shared, started }),
+        )
+        .without_builtin_handlers()
+        .allow_all_access()
+        .spawn()
+        .await
 }
 
 #[cfg(test)]
@@ -709,6 +565,24 @@ mod tests {
         bad.alarms = vec!["upsAlarmNope".into()];
         assert!(shared.update(bad, 0).unwrap_err().contains("unknown alarm"));
         assert_eq!(shared.settings, Settings::default());
+    }
+
+    #[test]
+    fn seconds_on_battery_count_from_the_switch() {
+        let mut shared = Shared::default();
+        let mut st = Settings::default();
+        st.output_source = 5;
+        shared.update(st.clone(), 1000).unwrap();
+        let on_battery = |shared: &Shared, uptime| {
+            rows(shared, uptime, 0)
+                .into_iter()
+                .find(|(_, e)| e.name == "upsSecondsOnBattery")
+                .map(|(_, e)| e.value)
+        };
+        assert_eq!(on_battery(&shared, 3000), Some(Value::Integer(20)));
+        st.output_source = 3;
+        shared.update(st, 3000).unwrap();
+        assert_eq!(on_battery(&shared, 4000), Some(Value::Integer(0)));
     }
 
     #[test]

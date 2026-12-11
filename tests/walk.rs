@@ -1,27 +1,15 @@
-use async_snmp::agent::{Agent, RunningAgent};
+use async_snmp::agent::RunningAgent;
 use async_snmp::{Auth, Client, Oid, Value, VarBind, oid};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use upsim::{Phases, Settings, Shared, UpsHandler};
+use upsim::{Phases, Settings, Shared, start_agent};
 
 const DEFAULT_OIDS: usize = 48; // default 3-1-1, no alarm
 
 async fn spawn(settings: Settings) -> (RunningAgent, std::net::SocketAddr) {
     let community = settings.community.clone();
     let shared = Arc::new(RwLock::new(Shared::with(settings).unwrap()));
-    let agent = Agent::builder()
-        .bind("127.0.0.1:0")
-        .community(community)
-        .handler(
-            oid!(1, 3, 6, 1, 2, 1),
-            Arc::new(UpsHandler {
-                shared,
-                started: Instant::now(),
-            }),
-        )
-        .without_builtin_handlers()
-        .allow_all_access()
-        .spawn()
+    let agent = start_agent("127.0.0.1:0", &community, shared, Instant::now())
         .await
         .unwrap();
     let addr = agent.bound_addresses()[0].local_addr;

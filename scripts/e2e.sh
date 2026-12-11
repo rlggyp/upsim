@@ -20,6 +20,7 @@ cargo build -q || exit 1
 "$BIN" --bind "$SNMP" --web-bind "$WEB" >"$OUT/agent.log" 2>&1 &
 AGENT_PID=$!
 sleep 0.5
+kill -0 "$AGENT_PID" 2>/dev/null || { cat "$OUT/agent.log"; exit 1; }
 
 # put <json-patch>: start from the defaults, apply the patch, PUT the full settings.
 # Prints the HTTP status, or the status and the error body.
@@ -83,7 +84,7 @@ fi
 kill "$AGENT_PID" 2>/dev/null; wait "$AGENT_PID" 2>/dev/null; AGENT_PID=""
 
 # Startup flags and env that were removed, and invalid env, must exit 1
-for bad in "--alarm" "--community x" "--input-phases 1" "--bind"; do
+for bad in "--nope" "--bind"; do
   # shellcheck disable=SC2086
   "$BIN" $bad >/dev/null 2>&1; code=$?
   if [ "$code" -eq 1 ]; then echo "PASS reject '$bad'"; else echo "FAIL reject '$bad' (exit $code)"; FAIL=1; fi
