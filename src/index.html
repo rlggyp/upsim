@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>upsim</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1.5rem; max-width: 62rem; color: #000; background: #fff; }
+  h1 { font-size: 1.3rem; margin: 0 0 1rem; }
+  fieldset { border: 1px solid #000; border-radius: 6px; margin: 0 0 1rem; padding: .6rem .9rem; }
+  legend { font-weight: 600; padding: 0 .3rem; }
+  .row { display: grid; grid-template-columns: 13rem 6rem 6rem 1fr; gap: .5rem; align-items: center; margin: .3rem 0; }
+  .row input[type=number] { width: 5.5rem; }
+  .now { font-variant-numeric: tabular-nums; }
+  label.opt { display: inline-block; border: 1px solid #000; border-radius: 4px; padding: .15rem .5rem; margin: .15rem; cursor: pointer; }
+  label.opt input { margin-right: .3rem; }
+  #status { font-size: .9rem; font-weight: normal; }
+  #msg { font-size: .9rem; margin-left: .5rem; }
+  .err { font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>upsim <span id="status" class="now"></span> <span id="msg"></span></h1>
+
+<fieldset><legend>Phase (input / output / bypass)</legend><div id="phases"></div></fieldset>
+<fieldset><legend>Output source</legend><div id="source"></div></fieldset>
+<fieldset><legend>Battery status</legend><div id="battery"></div></fieldset>
+<fieldset><legend>Simulation range (min / max) and live value</legend><div id="ranges"></div></fieldset>
+<fieldset><legend>Alarms (checked = active)</legend><div id="alarms"></div></fieldset>
+<fieldset><legend>SNMP community</legend><input id="community" type="text"></fieldset>
+
+<script>
+const PHASES = ["1-1-1", "3-1-1", "3-3-3"];
+const SOURCES = ["other", "none", "normal", "bypass", "battery", "booster", "reducer"];
+const BATTERY = ["unknown", "batteryNormal", "batteryLow", "batteryDepleted"];
+const ALARMS = ["upsAlarmBatteryBad", "upsAlarmOnBattery", "upsAlarmLowBattery", "upsAlarmDepletedBattery", "upsAlarmTempBad", "upsAlarmInputBad", "upsAlarmOutputBad", "upsAlarmOutputOverload", "upsAlarmOnBypass", "upsAlarmBypassBad", "upsAlarmOutputOffAsRequested", "upsAlarmUpsOffAsRequested", "upsAlarmChargerFailed", "upsAlarmUpsOutputOff", "upsAlarmUpsSystemOff", "upsAlarmFanFailure", "upsAlarmFuseFailure", "upsAlarmGeneralFault", "upsAlarmDiagnosticTestFailed", "upsAlarmCommunicationsLost", "upsAlarmAwaitingPower", "upsAlarmShutdownPending", "upsAlarmShutdownImminent", "upsAlarmTestInProgress"];
+// [settings key, label, unit, divisor (raw value / divisor = shown value), MIB object shown as live value]
+const RANGES = [
+  ["input_voltage", "Input voltage", "V", 1, "upsInputVoltage"],
+  ["input_frequency", "Input frequency", "Hz", 10, "upsInputFrequency"],
+  ["output_voltage", "Output voltage", "V", 1, "upsOutputVoltage"],
+  ["output_frequency", "Output frequency", "Hz", 10, "upsOutputFrequency"],
+  ["output_load", "Output load", "%", 1, "upsOutputPercentLoad"],
+  ["bypass_voltage", "Bypass voltage", "V", 1, "upsBypassVoltage"],
+  ["bypass_frequency", "Bypass frequency", "Hz", 10, "upsBypassFrequency"],
+  ["battery_charge", "Battery charge", "%", 1, "upsEstimatedChargeRemaining"],
+  ["battery_runtime", "Battery runtime", "min", 1, "upsEstimatedMinutesRemaining"],
+];
+
+let applied = null;      // last settings received from the agent, as JSON text
+let saving = false;      // true while a PUT is in flight; stream updates do not overwrite the form then
+
+function options(id, name, labels) {
+  document.getElementById(id).innerHTML = labels.map((text, i) =>
+    `<label class="opt"><input type="radio" name="${name}" value="${i + 1}">${text}</label>`).join("");
+}
+
+function buildForm() {
+  options("phases", "phase", PHASES);
+  options("source", "source", SOURCES);
+  options("battery", "battery", BATTERY);
+  document.getElementById("ranges").innerHTML = RANGES.map(([key, label, unit, div]) => `
+    <div class="row"><span>${label} (${unit})</span>
+    <input type="number" step="${div === 10 ? 0.1 : 1}" data-key="${key}" data-min aria-label="${label} minimum">
+    <input type="number" step="${div === 10 ? 0.1 : 1}" data-key="${key}" data-max aria-label="${label} maximum">
+    <span class="now" data-now="${key}"></span></div>`).join("");
+  document.getElementById("alarms").innerHTML = ALARMS.map(a =>
+    `<label class="opt"><input type="checkbox" name="alarm" value="${a}">${a}</label>`).join("");
+}
+
+// Show the agent's settings in the form. Called on start and when the agent's settings change.
+function fill(s) {
+  document.querySelector(`input[name=phase][value="${PHASES.indexOf(`${s.phases.input}-${s.phases.output}-${s.phases.bypass}`) + 1}"]`).checked = true;
+  document.querySelector(`input[name=source][value="${s.output_source}"]`).checked = true;
+  document.querySelector(`input[name=battery][value="${s.battery_status}"]`).checked = true;
+  for (const [key, , , div] of RANGES) {
+    document.querySelector(`[data-key=${key}][data-min]`).value = s[key].min / div;
+    document.querySelector(`[data-key=${key}][data-max]`).value = s[key].max / div;
+  }
+  document.querySelectorAll('input[name=alarm]').forEach(c => c.checked = s.alarms.includes(c.value));
+  document.getElementById("community").value = s.community;
+}
+
+// Live values from the agent. Per-line values are joined with " / ".
+function showNow(state) {
+  for (const [key, , , div, mib] of RANGES) {
+    const vals = state.values.filter(v => v.name === mib).map(v => v.value / div);
+    document.querySelector(`[data-now=${key}]`).textContent = vals.join(" / ");
+  }
+  const src = state.values.find(v => v.name === "upsOutputSource");
+  const power = state.values.filter(v => v.name === "upsOutputPower").map(v => v.value + " W").join(" / ");
+  document.getElementById("status").textContent =
+    `· output ${SOURCES[(src ? src.value : 3) - 1]} · ${power}`;
+}
+
+function collect() {
+  const out = JSON.parse(applied);
+  const phase = document.querySelector('input[name=phase]:checked').value;
+  const [input, output, bypass] = PHASES[phase - 1].split("-").map(Number);
+  out.phases = { input, output, bypass };
+  out.output_source = Number(document.querySelector('input[name=source]:checked').value);
+  out.battery_status = Number(document.querySelector('input[name=battery]:checked').value);
+  for (const [key, , , div] of RANGES) {
+    out[key] = {
+      min: Math.round(Number(document.querySelector(`[data-key=${key}][data-min]`).value) * div),
+      max: Math.round(Number(document.querySelector(`[data-key=${key}][data-max]`).value) * div),
+    };
+  }
+  out.alarms = [...document.querySelectorAll('input[name=alarm]:checked')].map(c => c.value);
+  out.community = document.getElementById("community").value;
+  return out;
+}
+
+// Any change in the form is sent right away. The agent accepts it as a whole or refuses it.
+async function save() {
+  const msg = document.getElementById("msg");
+  if (applied === null) return; // no settings from the agent yet
+  saving = true;
+  try {
+    const res = await fetch("/api/state", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(collect()),
+    });
+    if (res.ok) {
+      msg.className = "";
+      msg.textContent = "";
+      applied = JSON.stringify((await res.json()).settings);
+    } else {
+      msg.className = "err";
+      msg.textContent = "Not applied: " + (await res.text());
+    }
+  } catch (e) {
+    msg.className = "err";
+    msg.textContent = "Not applied: " + e;
+  } finally {
+    saving = false;
+  }
+}
+
+buildForm();
+document.body.addEventListener("change", save);
+
+// Server-Sent Events: the agent pushes a snapshot every second, so the page never polls.
+const stream = new EventSource("/api/stream");
+stream.onmessage = (ev) => {
+  const state = JSON.parse(ev.data);
+  showNow(state);
+  const json = JSON.stringify(state.settings);
+  if (json !== applied && !saving) {
+    applied = json;
+    fill(state.settings);
+  }
+};
+stream.onerror = () => {
+  const msg = document.getElementById("msg");
+  msg.className = "err";
+  msg.textContent = "Connection lost, retrying";
+};
+stream.onopen = () => {
+  const msg = document.getElementById("msg");
+  if (msg.textContent === "Connection lost, retrying") msg.textContent = "";
+};
+</script>
+</body>
+</html>
